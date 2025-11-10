@@ -1,0 +1,203 @@
+"""
+Note: This tool will find the best EV spread for taking
+physical and special attacks from enemy Pokémon. The 
+underlying assumptions are as follows:
+- The Gen 3 Damage Formula is being used.
+- Every Pokémon is Level 100.
+- There are no modifiers at play (e.g. no STAB, weather, 
+  etc.)
+- The physical and special attacks are equal in power
+  (this can be modified).
+
+Achieving optimal mixed bulk is not usually necessary or
+even preferred because a given Pokémon will often need to
+specialize in handling physical attacks or special attacks.
+Use this tool as a supplement to your own established EV
+practices, not as a replacement.
+
+Message Tetrafolium on Discord if you have any questions.
+"""
+
+import itertools
+import math
+
+def mixed_bulk_optimizer(HP, Def, SpD, Allocation, Nature, HP_pre=0, Def_pre=0, SpD_pre=0):
+    """
+    Mixed bulk optimizer with EV caps and pre-allocated EVs.
+    Parameters:
+      HP, Def, SpD             - Starting stat (e.g. Jirachi: HP=341, Def=236, SpD=236)
+      Allocation               - Remaining EV budget (508 - points allocated to other stats)
+      Nature                   - Whether a nature is available for Def investment (i.e. +Def, +SpD)
+      HP_pre, Def_pre, SpD_pre - Pre-allocated EVs (e.g. HP=40 means already invested 40 EVs)
+    """
+
+    # Pre-allocated stat boosts (4 EV = 1 stat)
+    dHP_pre  = HP_pre // 4
+    dDef_pre = Def_pre // 4
+    dSpD_pre = SpD_pre // 4
+    EV_Pool  = Allocation
+    pre_Allo = HP_pre + Def_pre + SpD_pre
+    
+    if pre_Allo > EV_Pool:
+        print("Error: Pre-allocated EVs exceed total EV pool.")
+        return
+    
+    HP_base  = HP  + dHP_pre
+    Def_base = Def + dDef_pre
+    SpD_base = SpD + dSpD_pre
+
+    # Attacker parameters, can be altered for specific cases
+    Atk = 299
+    SpA = 299
+    Base_Power_phys = 70
+    Base_Power_spec = 70
+
+    # --- Find the greatest geometric mean ---
+    best_bulk = 0
+    spreads_data = []
+
+    valid_spreads = [
+        (dHP, dDef, dSpD)
+        for dHP, dDef, dSpD in itertools.product(range(64), repeat=3)
+        if (
+            (dHP*4 + HP_pre)   <= 252 and
+            (dDef*4 + Def_pre) <= 252 and
+            (dSpD*4 + SpD_pre) <= 252 and
+            ((dHP + dDef + dSpD)*4 + pre_Allo) <= EV_Pool
+        )
+    ]
+
+    for dHP, dDef, dSpD in valid_spreads:
+        HP_eff  = HP_base  + dHP
+        Def_eff = Def_base + dDef
+        SpD_eff = SpD_base + dSpD
+
+        if Nature:
+            # Evaluate all nature variants and pick the best
+            variants = [
+                (Def_eff, SpD_eff, "Neutral"),                # Neutral Option
+                (math.floor(Def_eff * 1.1), SpD_eff, "+Def"), # +Def Option
+                (Def_eff, math.floor(SpD_eff * 1.1), "+SpD")  # +SpD Option
+            ]
+            best_geom, best_D, best_S, best_nat = 0, 0, 0, "Neutral"
+            for D, S, n in variants:
+                geom = D * S
+                if geom > best_geom:
+                    best_geom, best_D, best_S, best_nat = geom, D, S, n
+            geom_mean = math.sqrt(best_geom)
+            Def_eff, SpD_eff, nature_type = best_D, best_S, best_nat
+        else:
+            geom_mean = math.sqrt(Def_eff * SpD_eff)
+            nature_type = "Neutral"
+
+        spreads_data.append((geom_mean, dHP, dDef, dSpD, Def_eff, SpD_eff, nature_type, HP_eff))
+        if geom_mean > best_bulk:
+            best_bulk = geom_mean
+
+    # --- Check near-best geometric mean spreads ---
+    tol = 0.005
+    cutoff = best_bulk * (1-tol) # within 0.5% of best geometric mean
+    finalists = [
+        (dHP, dDef, dSpD, Def_eff, SpD_eff, nature_type, HP_eff)
+        for geom_mean, dHP, dDef, dSpD, Def_eff, SpD_eff, nature_type, HP_eff in spreads_data
+        if geom_mean >= cutoff
+    ]
+    
+    # --- Evaluate real damage ---
+    best_damage = float('inf')
+    best_final_spreads = []
+    
+    for dHP, dDef, dSpD, Def_eff, SpD_eff, nature_type, HP_eff in finalists:
+        # Simplified Raw Damage Calculation
+        Damage_Phys = math.floor(((0.84 * Base_Power_phys * Atk) / Def_eff) + 2)
+        Damage_Spec = math.floor(((0.84 * Base_Power_spec * SpA) / SpD_eff) + 2)
+        Raw_Dealt   = Damage_Phys + Damage_Spec
+        
+        # Percentage-Based Damage (for display only)
+        Phys_Dealt  = (1 - ((HP_eff - Damage_Phys) / HP_eff)) * 100
+        Spec_Dealt  = (1 - ((HP_eff - Damage_Spec) / HP_eff)) * 100
+        Combo_Dealt = Phys_Dealt + Spec_Dealt
+        
+        if Raw_Dealt < best_damage - 1e-9:
+            best_damage = Raw_Dealt
+            best_final_spreads = [(dHP, dDef, dSpD, Def_eff, SpD_eff, nature_type, HP_eff, Damage_Phys, Damage_Spec, Raw_Dealt, Combo_Dealt)]
+        elif abs(Raw_Dealt - best_damage) < 1e-9:
+            best_final_spreads.append((dHP, dDef, dSpD, Def_eff, SpD_eff, nature_type, HP_eff, Damage_Phys, Damage_Spec, Raw_Dealt, Combo_Dealt))
+
+    # --- Print results ---
+    print(f"\nBest Geometric Mean = {best_bulk:.2f}")
+
+    # Build the list of true best finalists
+    finalists_sorted = []
+    for dHP, dDef, dSpD, Def_eff, SpD_eff, nature_type, HP_eff, Damage_Phys, Damage_Spec, Raw_Dealt, Combo_Dealt in best_final_spreads:
+            # Compute EVs
+            HP_EV    = HP_pre + dHP*4
+            Def_EV   = Def_pre + dDef*4
+            SpD_EV   = SpD_pre + dSpD*4
+            Total_EV = HP_EV + Def_EV + SpD_EV
+
+            finalists_sorted.append({
+                "Combo": Combo_Dealt,
+                "Raw": Raw_Dealt,
+                "Geom": geom_mean,
+                "HP_EV": HP_EV, "Def_EV": Def_EV, "SpD_EV": SpD_EV,
+                "HP_eff": HP_eff, "Def_eff": Def_eff, "SpD_eff": SpD_eff,
+                "Total_EV": Total_EV,
+                "Nature": nature_type,
+                "Phys_Raw": Damage_Phys, "Spec_Raw": Damage_Spec
+            })
+
+    # --- Filter redundant finalists ---
+    # First, sort broadly by damage and EV totals
+    finalists_sorted.sort(key=lambda x: (x["Raw"], x["Combo"], x["Total_EV"], x["HP_EV"], x["Def_EV"], x["SpD_EV"]))
+    
+    filtered_finalists = []
+    for f in finalists_sorted:
+        # Check if there's already a strictly better or equally good spread
+        redundant = False
+        for g in filtered_finalists:
+            same_damage = abs(f["Raw"] - g["Raw"]) < 1e-9 and abs(f["Combo"] - g["Combo"]) < 1e-9
+            if same_damage:
+                # If g uses <= Def/SpD EVs (and not worse elsewhere), f is redundant
+                if g["Def_EV"] <= f["Def_EV"] and g["SpD_EV"] <= f["SpD_EV"] and g["Total_EV"] <= f["Total_EV"]:
+                    redundant = True
+                    break
+        if not redundant:
+            filtered_finalists.append(f)
+
+    # Replace list with filtered version
+    finalists_sorted = filtered_finalists
+    
+    # --- Sort filtered results for final display ---
+    finalists_sorted.sort(key=lambda x: (x["Combo"], x["Total_EV"], x["HP_EV"], x["Def_EV"], x["SpD_EV"]))
+    
+    print(f"The {len(finalists_sorted)} Finalists who Take the Least Combo Damage ({best_damage})\n")
+    print(f"=== Finalist EV Spreads (Filtered by Efficiency) ===")
+    for f in finalists_sorted:
+        if nature_type == "+Def":
+            print(f"{f['HP_EV']} HP / {f['Def_EV']}+ Def / {f['SpD_EV']} SpD    | Total EV Investment: {f['Total_EV']} \n"
+              f"HP={f['HP_eff']} | Def={f['Def_eff']} | SpD={f['SpD_eff']}  | GeomMean = {f['Geom']:.2f} | ")
+        elif nature_type == "+SpD":
+            print(f"{f['HP_EV']} HP / {f['Def_EV']} Def / {f['SpD_EV']}+ SpD    | Total EV Investment: {f['Total_EV']} \n"
+              f"HP={f['HP_eff']} | Def={f['Def_eff']} | SpD={f['SpD_eff']}  | GeomMean = {f['Geom']:.2f} | ")
+        else:
+            print(f"{f['HP_EV']} HP / {f['Def_EV']} Def / {f['SpD_EV']} SpD | Total EV Investment: {f['Total_EV']} \n"
+              f"HP={f['HP_eff']} | Def={f['Def_eff']} | SpD={f['SpD_eff']}  | GeomMean = {f['Geom']:.2f} | ")
+              
+        print(f"Phys: {f['Phys_Raw']}, Spec: {f['Spec_Raw']}        | Combo: {f['Raw']}" f" ({f['Combo']:.1f}%)\n")
+
+    print("===============================================\n")
+
+
+# --- Example: Umbreon (no Atk/SpA/Spe investment, 252 HP) ---
+Atk_EV = 0
+SpA_EV = 0
+Spe_EV = 0
+Off_EV = Atk_EV + SpA_EV + Spe_EV
+
+mixed_bulk_optimizer(301, 256, 296, 508 - Off_EV, True, HP_pre=252, Def_pre=0, SpD_pre=0)
+
+
+
+
+
